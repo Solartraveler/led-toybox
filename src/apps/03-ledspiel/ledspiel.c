@@ -51,6 +51,7 @@ Auto power off: Working
 #include "main.h"
 #include "mp3Playback.h"
 #include "noFiles.h"
+#include "noFolder.h"
 #include "noSdCard.h"
 #include "sdmmcAccess.h"
 #include "usbMsc.h"
@@ -107,7 +108,6 @@ typedef struct {
 	uint16_t animationFileNum;
 	uint16_t playbackFileNum; //number in the folder to be played, starting with 0
 	uint16_t playbackFilesAuto; //number of files played since last user input, playback of next file is only done if value is < PLAYBACK_FILES_AUTO_MAX
-	uint16_t playbackNoRetry; //[s] Do not try to play an animation or mp3 until the value is 0
 	bool animationNext; //key or serial debug requests the next animation
 	bool playbackNext; //key or serial debug requests the next mp3
 	bool folderUpdated; //key or serial debug requests playing of an other folder
@@ -264,6 +264,10 @@ static void AppPlaybackStop(bool autoplayNext) {
 static void AppAnimationStop(void) {
 	AnimationStop();
 	g_ledspielState.animation = false;
+}
+
+static void AppAnimationStartRam(const uint8_t * pData, size_t len, bool repeat) {
+	g_ledspielState.animation = AnimationStartRam(pData, len, repeat);
 }
 
 static void PrepareOtherProgam(void) {
@@ -553,15 +557,15 @@ int32_t PlayCountFiles(uint32_t dirnum, const char * fileEnding) {
 static void VolumeAnimation(void) {
 	float volume = g_ledspielState.volume;
 	if (volume >= 1.0) {
-		AnimationStartRam(build_volume5_ani, build_volume5_ani_len, false);
+		AppAnimationStartRam(build_volume5_ani, build_volume5_ani_len, false);
 	} else if (volume >= 0.5) {
-		AnimationStartRam(build_volume4_ani, build_volume4_ani_len, false);
+		AppAnimationStartRam(build_volume4_ani, build_volume4_ani_len, false);
 	} else if (volume >= 0.25) {
-		AnimationStartRam(build_volume3_ani, build_volume3_ani_len, false);
+		AppAnimationStartRam(build_volume3_ani, build_volume3_ani_len, false);
 	} else if (volume >= 0.125) {
-		AnimationStartRam(build_volume2_ani, build_volume2_ani_len, false);
+		AppAnimationStartRam(build_volume2_ani, build_volume2_ani_len, false);
 	} else {
-		AnimationStartRam(build_volume1_ani, build_volume1_ani_len, false);
+		AppAnimationStartRam(build_volume1_ani, build_volume1_ani_len, false);
 	}
 }
 
@@ -617,9 +621,6 @@ bool PlayContinue(void) {
 	if (g_ledspielState.filesystem != 0) {
 		return false;
 	}
-	if (g_ledspielState.playbackNoRetry) {
-		return false; //Otherwise we get to many warning messages
-	}
 	bool work = false;
 	if (g_ledspielState.folderUpdated) {
 		g_ledspielState.folderUpdated = false;
@@ -638,7 +639,12 @@ bool PlayContinue(void) {
 		}
 		int32_t num = PlayCountFiles(g_ledspielState.folderNum + FOLDER_OFFSET, ".mp3");
 		if (num < 0) {
-			g_ledspielState.playbackNoRetry = 5;
+			AppAnimationStartRam(build_noFolder_ani, build_noFolder_ani_len, true);
+			return false;
+		}
+		if (num == 0) {
+			printf("No .mp3 file in folder /%02u\r\n", (unsigned int)(g_ledspielState.folderNum + FOLDER_OFFSET));
+			AppAnimationStartRam(build_noFiles_ani, build_noFiles_ani_len, true);
 			return false;
 		}
 		if (g_ledspielState.playbackFileNum >= num) {
@@ -651,7 +657,12 @@ bool PlayContinue(void) {
 		g_ledspielState.animationFileNum++;
 		int32_t num = PlayCountFiles(g_ledspielState.folderNum + FOLDER_OFFSET, ".ani");
 		if (num < 0) {
-			g_ledspielState.playbackNoRetry = 5;
+			AppAnimationStartRam(build_noFolder_ani, build_noFolder_ani_len, true);
+			return false;
+		}
+		if (num == 0) {
+			printf("No .ani file in folder /%02u\r\n", (unsigned int)(g_ledspielState.folderNum + FOLDER_OFFSET));
+			AppAnimationStartRam(build_noFiles_ani, build_noFiles_ani_len, true);
 			return false;
 		}
 		if (g_ledspielState.animationFileNum >= num) {
@@ -666,9 +677,11 @@ bool PlayContinue(void) {
 			g_ledspielState.playing = true;
 			PlaybackStart(filename, g_ledspielState.volume);
 			work = true;
+			g_ledspielState.playbackFilesAuto++;
+		} else {
+			//Prevents endless error messages
+			g_ledspielState.playbackFilesAuto = PLAYBACK_FILES_AUTO_MAX;
 		}
-		//Incrementing the counter even in the case of a failure prevents endless error messages
-		g_ledspielState.playbackFilesAuto++;
 	}
 	/*PlaybackProcess is not considered "work", because it adjusts itself to the
 	  amount of data processing on the next call. And calling more than 1000/s
@@ -748,7 +761,7 @@ static void BatEmptyPrepare(void) {
 		g_ledspielState.filesystem = 3;
 	}
 	FlashDisable();
-	AnimationStartRam(build_batteryEmpty_ani, build_batteryEmpty_ani_len, false);
+	AppAnimationStartRam(build_batteryEmpty_ani, build_batteryEmpty_ani_len, false);
 }
 
 static void BatteryControl(void) {
@@ -1130,9 +1143,9 @@ void AppInit(void) {
 		if (g_ledspielState.filesystem == 0) {
 			ReadConfig();
 		} else if (g_ledspielState.filesystem == 1) {
-			AnimationStartRam(build_noSdCard_ani, build_noSdCard_ani_len, true);
+			AppAnimationStartRam(build_noSdCard_ani, build_noSdCard_ani_len, true);
 		} else if (g_ledspielState.filesystem > 1) {
-			AnimationStartRam(build_errorSdCard_ani, build_errorSdCard_ani_len, true);
+			AppAnimationStartRam(build_errorSdCard_ani, build_errorSdCard_ani_len, true);
 		}
 	}
 	Rs232Flush();
@@ -1155,9 +1168,6 @@ static void AppCycle1s(void) {
 		FlashDisable();
 		PowerOff(); //will not return
 	}
-	if (g_ledspielState.playbackNoRetry) {
-		g_ledspielState.playbackNoRetry--;
-	}
 }
 
 //called every 10ms
@@ -1171,8 +1181,7 @@ void AppCycle(void) {
 	bool work = false;
 	if (g_ledspielState.usbEnabled) {
 		if (g_ledspielState.animation == false) {
-			AnimationStartRam(build_usbConnected_ani, build_usbConnected_ani_len, true);
-			g_ledspielState.animation = true;
+			AppAnimationStartRam(build_usbConnected_ani, build_usbConnected_ani_len, true);
 		}
 #ifdef ENABLE_USB
 		work = StorageCycle(0);
