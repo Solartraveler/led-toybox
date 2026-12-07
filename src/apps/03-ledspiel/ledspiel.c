@@ -27,6 +27,7 @@ Auto power off: Working
 
 #include "ledspiel.h"
 
+#include "ledspiellib/advancedadc.h"
 #include "ledspiellib/boxusb.h"
 #include "ledspiellib/chargerControl.h"
 #include "ledspiellib/flash.h"
@@ -36,7 +37,6 @@ Auto power off: Working
 #include "ledspiellib/mcu.h"
 #include "ledspiellib/power.h"
 #include "ledspiellib/rs232debug.h"
-#include "ledspiellib/simpleadc.h"
 #include "ledspiellib/stackSampler.h"
 #include "ledspiellib/timer32Bit.h"
 #include "ledspiellib/watchdog.h"
@@ -79,6 +79,8 @@ Auto power off: Working
 
 #define PLAYBACK_FILES_AUTO_MAX 5
 
+#define BATTERY_HISTORY_NUM 100
+
 typedef struct {
 	bool usbEnabled;
 	bool playing;
@@ -87,6 +89,8 @@ typedef struct {
 	bool brightnessManual;
 	bool charging;
 	bool empty;
+	bool emptyPrepare; //set from an ISR
+	bool batteryWatchdogEnabled;
 	bool simEmpty;
 	bool pushDoesVolume; //If true, the push buttons increment and decrement the volume
 	bool buttonsSimple; //If true, each of the buttons only control one song
@@ -94,6 +98,7 @@ typedef struct {
 	uint16_t chargeTryReason; //just for printfs to not flood the debug interface
 	uint16_t chargeMaxU; //in [mV]
 	uint16_t chargeNoRetry; //in [s] if a charge has been stopped, do not restart
+	uint16_t batWatchValue;
 	float volume;
 	uint16_t brightnessShould;
 	uint16_t brightnessIs;
@@ -131,6 +136,7 @@ void MainMenu(void) {
 	printf("c: Charger state\r\n");
 	printf("e: Simulate battery empty\r\n");
 	printf("f: LED frame test\r\n");
+	printf("g: Get sensor values\r\n");
 	printf("h: This help screen\r\n");
 	printf("i: CPU idle\r\n");
 	printf("l: List files\r\n");
@@ -764,6 +770,12 @@ static void BatEmptyPrepare(void) {
 	AppAnimationStartRam(build_batteryEmpty_ani, build_batteryEmpty_ani_len, false);
 }
 
+//Called from an ISR, so thread unsafe functions may not be used
+static void BatteryEmptyInstantStop(void) {
+	AudioStop();
+	g_ledspielState.emptyPrepare = true;
+}
+
 static void BatteryControl(void) {
 	/*If there is no battery connected, parasitic charge builds up, resulting in a
 	  higher voltage on the first measurement. Therfore we measure twice if charging is disabled.
@@ -819,13 +831,13 @@ static void BatteryControl(void) {
 				printf("Try to charge (%umV)\r\n", (unsigned int)cV);
 			}
 			ChargerControl(true);
-			HAL_Delay(2);
+			HAL_Delay(5);
 			uint32_t cV2 = AdcBatteryVoltageGet();
 			if (g_ledspielState.simEmpty) {
 				cV2 = 1600; //2 NIMH cells defintion of empty
 			}
-			//typically, the voltage increases by about 30mV (resistance of cables, chargers, batteries)
-			if ((cV + 20) < cV2) {
+			//typically, the voltage increases by about 40mV (resistance of cables, chargers, batteries)
+			if ((cV + 30) < cV2) {
 				printf("Charging %umV (+%umV)\r\n", (unsigned int)cV2, (unsigned int)(cV2 - cV));
 				g_ledspielState.charging = true;
 				g_ledspielState.chargeTryReason = 5;
@@ -921,6 +933,16 @@ void CpuIdlePrint(void) {
 	printf("Main loop cycles 1s: %u\r\n", (unsigned int)g_ledspielState.mainLoopCycles1s);
 }
 
+static void AppSensorsShow(void) {
+	uint16_t uAvcc = AdcAvccGet();
+	uint16_t uBattery = AdcBatteryVoltageGet();
+	printf("Battery: %umV, Vcc: %umV\r\n", (unsigned int)uBattery, (unsigned int)uAvcc);
+	uint16_t batteryRaw = AdcGet(ADC_VBAT_CHANNEL);
+	printf("Bat watch: %u, value %u\r\n", (unsigned int)g_ledspielState.batWatchValue, (unsigned int)batteryRaw);
+	int32_t temperature = AdcTemperatureGet();
+	PrintTemperature(temperature);
+}
+
 static void ProcessDebug(void) {
 	char input = Rs232GetChar();
 	if (input) {
@@ -931,6 +953,7 @@ static void ProcessDebug(void) {
 		case 'a': AudioTest(); break;
 		case 'e': SimBatEmpty(); break;
 		case 'f': MatrixFrameTest(); break;
+		case 'g': AppSensorsShow(); break;
 		case 'i': CpuIdlePrint(); break;
 		case 't': BenchmarkSdcard(); break;
 #endif
@@ -1082,6 +1105,31 @@ static void ReadConfig(void) {
 	}
 }
 
+static void BatWatchdogCheckEnable(void) {
+	if (g_ledspielState.batteryWatchdogEnabled) {
+		return;
+	}
+	if (AdcBatteryVoltageGet() > 1200) {
+		g_ledspielState.batteryWatchdogEnabled = true;
+		float avccMv = AdcAvccGet();
+		/*According to the scope values, a switch off during audio playback happens
+		  at a battery voltage of 2.17V and it takes just 20µs to drop the batteries
+		  from 2.4V. So we need to respond within 10µs. The voltage the MCU can measure
+		  is actuaylly behind a forward schottky diode, so the correct value for a resonse
+		  might be actually lower than 2.17V. But 2.3V turns out to work well.
+		*/
+		float batteryCritMv = 2330;
+		float levelValF = ADC_MAX;
+		if (avccMv) {
+			levelValF = ((float)ADC_MAX * batteryCritMv) / (avccMv * 2.0);
+		}
+		uint16_t levelValI = (uint16_t)levelValF;
+		printf("Batteries are available, enable watch value %u\r\n", (unsigned int)levelValI);
+		AdcBatWatchdogEnable(levelValI, &BatteryEmptyInstantStop);
+		g_ledspielState.batWatchValue = levelValI;
+	}
+}
+
 void AppInit(void) {
 	LedsInit();
 	Led1Yellow();
@@ -1102,12 +1150,10 @@ void AppInit(void) {
 	KeyInputInit();
 	StackSampleInit();
 	AdcInit();
-	uint16_t uAvcc = AdcAvccGet();
-	uAvcc = AdcAvccGet();
-	uint16_t uBattery = AdcBatteryVoltageGet();
-	printf("Battery: %umV, Vcc: %umV\r\n", (unsigned int)uBattery, (unsigned int)uAvcc);
-	int32_t temperature = AdcTemperatureGet();
-	PrintTemperature(temperature);
+	AppSensorsShow();
+	HAL_Delay(100); //let the voltage stabilize
+	AppSensorsShow();
+	BatWatchdogCheckEnable();
 	BatteryControl(); //checks if the battery is empty
 	/*It looks like, if higher CPU frequencies are used, the divider needs to be
 	  at least 4. Selecting a higher APB divider does not help.
@@ -1150,6 +1196,7 @@ void AppInit(void) {
 	}
 	Rs232Flush();
 	Rs232GetChar(); //clear possible junk data
+	BatteryControl();
 	//UsbToggle(); //Debug only
 }
 
@@ -1175,6 +1222,7 @@ static void AppCycle10ms(void) {
 	LightAdjust();
 	ProcessDebug();
 	ProcessKeys();
+	BatWatchdogCheckEnable();
 }
 
 void AppCycle(void) {
@@ -1203,6 +1251,13 @@ void AppCycle(void) {
 		g_ledspielState.cycle10ms += 10;
 		AppCycle10ms();
 	}
+	if (g_ledspielState.emptyPrepare) {
+		uint16_t v = AdcBatteryVoltageGet();
+		printf("Battery empty %umV. Emergency stop\r\n", (unsigned int)v);
+		g_ledspielState.emptyPrepare = false;
+		BatEmptyPrepare();
+	}
+
 	if (!work) {
 		//This reduces the CPU load and therefore saves power
 		Timer32BitInit(0);

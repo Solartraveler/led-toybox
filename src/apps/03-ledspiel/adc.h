@@ -1,5 +1,8 @@
 #pragma once
 
+
+#include "ledspiellib/advancedadc.h"
+
 //Before using any of the functions, AdcInit needs to be called once
 
 //returns [mV]
@@ -12,7 +15,8 @@ uint32_t AdcLightLevelGet(void);
 int32_t AdcTemperatureGet(void);
 
 //returns [mV]
-uint16_t AdcAvrefGet(void);
-
-//returns [mV]
 uint16_t AdcAvccGet(void);
+
+void AdcBatWatchdogEnable(uint16_t lowerThreshold, AdcIsrCallback callback);
+
+void AdcBatWatchdogDisable(void);

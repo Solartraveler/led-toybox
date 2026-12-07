@@ -199,7 +199,10 @@ enum mad_flow MadOutput(void *data, struct mad_header const *header, struct mad_
 		uint16_t sample16 = sample;
 		if (AudioBufferFreeGet() == 0) {
 			uint32_t tWaitStart = Timer32BitGet();
-			while (AudioBufferFreeGet() == 0) {
+			while (AudioBufferFreeGet() == 0)  {
+				if (AudioRunning() == false) { //can be stopped by an empty battery ISR
+					return MAD_FLOW_STOP;
+				}
 			//This will happen because the next call to PlaybackProcess does not care about the FIFO state
 			//printf("Waiting for FIFO, need to put %u\r\n", (unsigned int)nsamples - i );
 			}

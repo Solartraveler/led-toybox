@@ -43,6 +43,7 @@ static void AudioOutputDisable(void) {
 	HAL_GPIO_WritePin(AudioOn_GPIO_Port, AudioOn_Pin, GPIO_PIN_SET);
 }
 
+//Can be called from an ISR
 void AudioStop(void) {
 	TIM7->CR1 = 0;
 	DMA1_Stream2->CR = 0;
@@ -125,4 +126,12 @@ void AudioBufferPut(uint16_t data) {
 	if (g_audioBufferWritePtr == g_audioBufferEntries) {
 		g_audioBufferWritePtr = 0;
 	}
+}
+
+bool AudioRunning(void) {
+	//DMA1_Stream2->CR could have been disabled by an ISR
+	if (DMA1_Stream2->CR & DMA_SxCR_EN) {
+		return true;
+	}
+	return false;
 }

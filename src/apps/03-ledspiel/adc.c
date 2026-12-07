@@ -6,16 +6,19 @@
 #include "ledspiellib/simpleadc.h"
 #include "main.h"
 
-#define ADC_MAX 4095
-
 #define ADC_LIM (ADC_MAX / 4)
 
 //range: min: 1.18V, typ: 1.21V, max: 1.24V
 #define ADC_INT_REF 1.21
 
 uint16_t AdcBatteryVoltageGet(void) {
-	uint16_t adcBat = AdcGet(18);
-	uint16_t vBatMv = 6.6 * 1000.0 * (float)adcBat / (float)ADC_MAX; //vBat has a 1:2 voltage divider. Reference voltage is 3.3V.
+	uint16_t adcBat = AdcGet(ADC_VBAT_CHANNEL);
+	//Depending on the selected resistors, the circuit runs with 3.3V or 3.1V
+	float avccMv = AdcAvccGet();
+	uint16_t vBatMv = 0;
+	if ((avccMv >= 2900) && (avccMv <= 3400)) {
+		vBatMv = 2.0 * avccMv * (float)adcBat / (float)ADC_MAX; //vBat has a 1:2 voltage divider. Reference voltage is 3.3V.
+	}
 	return vBatMv;
 }
 
@@ -84,14 +87,21 @@ int32_t AdcTemperatureGet(void) {
 	return temperatureCelsius * 1000.0f;
 }
 
-uint16_t AdcAvrefGet(void) {
-	return 3300;
-}
-
 uint16_t AdcAvccGet(void) {
 	float adcIntRef = AdcGet(17);
 	if (adcIntRef) {
 		return ((float)ADC_INT_REF * (float)ADC_MAX * 1000.0f) / adcIntRef;
 	}
 	return 0;
+}
+
+void AdcBatWatchdogEnable(uint16_t lowerThreshold, AdcIsrCallback callback) {
+	if (lowerThreshold > 0x0FFF) {
+		lowerThreshold = 0x0FFF;
+	}
+	AdcWatchdogEnable(ADC_VBAT_CHANNEL, lowerThreshold, 0x0FFF, callback);
+}
+
+void AdcBatWatchdogDisable(void) {
+	AdcWatchdogDisable();
 }
